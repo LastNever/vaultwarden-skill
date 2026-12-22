@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Unit tests for vaultwarden-skill (cross-platform stores, pinentry, backends, redaction)."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import cred_store
+import rbw_pinentry
+import vault
+
+
+class TestCredStore(unittest.TestCase):
+    def test_payload_roundtrip_and_legacy_plain_password(self) -> None:
+        sec = cred_store.VaultSecrets(
+            email="ops@example.com",
+            password="s3cr3t!%password",
+            client_id="user.1234",
+            client_secret="abcd-efgh",
+        )
+        restored = cred_store.VaultSecrets.from_payload(sec.to_payload())
+        self.assertEqual(restored, sec)
+        self.assertTrue(restored.has_password())
+        self.assertTrue(restored.has_api_key())
+
+        legacy = cred_store.VaultSecrets.from_payload("plain-master-pass", fallback_email="old@example.com")
+        self.assertEqual(legacy.email, "old@example.com")
+        self.assertEqual(legacy.password, "plain-master-pass")
+        self.assertFalse(legacy.has_api_key())
+
+    def test_file_store_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"VW_CONFIG_DIR": tmp}, clear=False):
+                store = cred_store.FileStore()
+                sec = cred_store.VaultSecrets(email="a@b.com", password="pw!", client_id="user.1", client_secret="sec1")
+                store.write("work", sec)
+                got = store.read("work")
+                self.assertEqual(got, sec)
+                self.assertTrue(store.delete("work"))
+                self.assertIsNone(store.read("work"))
+
+    def test_env_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "VW_CONFIG_DIR": tmp,
+                "VW_EMAIL": "ci@example.com",
+                "VW_MASTER_PASSWORD": "ci-master-password",
+                "VW_CLIENT_ID": "user.ci",
+                "VW_CLIENT_SECRET": "secret.ci",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                got = cred_store.load_secrets("default", store_name="file")
+                self.assertIsNotNone(got)
+                assert got is not None
+                self.assertEqual(got.email, "ci@example.com")
+                self.assertEqual(got.password, "ci-master-password")
+                self.assertTrue(got.has_api_key())
+
+
+class TestRbwPinentry(unittest.TestCase):
+    def _run_session(self, lines: list[str], secrets: cred_store.VaultSecrets) -> str:
+        inp = io.StringIO("\n".join(lines) + "\n")
+        out = io.StringIO()
+        with mock.patch.object(rbw_pinentry, "load_secrets", return_value=secrets):
+            rc = rbw_pinentry.run_pinentry(stdin=inp, stdout=out)
+            self.assertEqual(rc, 0)
+        return out.getvalue()
+
+    def test_master_password_and_api_key_prompts(self) -> None:
+        sec = cred_store.VaultSecrets(
+            email="u@example.com",
+            password="My%Master!Pass",
+            client_id="user.abc-123",
+            client_secret="sec-xyz-789",
+        )
+        # 1. Master password
+        res = self._run_session(
+            [
+                "SETTITLE rbw",
+                "SETPROMPT Master Password",
+                "SETDESC Unlock the local database for 'default'",
+                "GETPIN",
+                "BYE",
+            ],
+            sec,
+        )
+        self.assertEqual(
+            res.splitlines(),
+            [
+                "OK Pleased to meet you",
+                "OK",
+                "OK",
+                "OK",
+                "D My%Master!Pass",
+                "OK",
+                "OK closing connection",
+            ],
+        )
+
+        # 2. API key client__id & client__secret (exact doy/rbw Assuan prompts)
+        res_cid = self._run_session(
+            ["SETTITLE rbw", "SETPROMPT API key client__id", "SETDESC Log in to vault.example.com", "GETPIN", "BYE"],
+            sec,
+        )
+        self.assertIn("D user.abc-123", res_cid.splitlines())
+
+        res_csec = self._run_session(
+            ["SETTITLE rbw", "SETPROMPT API key client__secret", "SETDESC Log in to vault.example.com", "GETPIN", "BYE"],
+            sec,
+        )
+        self.assertIn("D sec-xyz-789", res_csec.splitlines())
+
+    def test_fail_fast_on_seterror(self) -> None:
+        sec = cred_store.VaultSecrets(email="u@example.com", password="wrong")
+        res = self._run_session(
+            [
+                "SETTITLE rbw",
+                "SETPROMPT Master Password",
+                "SETDESC Unlock",
+                "SETERROR invalid master password (1/3)",
+                "GETPIN",
+                "BYE",
+            ],
+            sec,
+        )
+        self.assertNotIn("D wrong", res)
+        self.assertIn("ERR 83886179", res)
+
+
+class TestBackendsAndRedaction(unittest.TestCase):
+    def test_backend_resolution_matrix(self) -> None:
+        linux_both = cred_store.PlatformInfo("linux", False, True, True, True, "/usr/bin/rbw", "/usr/bin/bw", ["file"], "rbw", "file")
+        self.assertEqual(vault._resolve_backend({"backend": "auto"}, linux_both), "rbw")
+
+        linux_bw_only = cred_store.PlatformInfo("linux", False, True, False, True, None, "/usr/bin/bw", ["file"], "bw", "file")
+        self.assertEqual(vault._resolve_backend({"backend": "auto"}, linux_bw_only), "bw")
+
+        win = cred_store.PlatformInfo("windows", False, False, False, True, None, "C:/bw.cmd", ["wincred", "file"], "bw", "wincred")
+        self.assertEqual(vault._resolve_backend({"backend": "auto"}, win), "bw")
+        with self.assertRaises(RuntimeError):
+            vault._resolve_backend({"backend": "rbw"}, win)
+
+    def test_rbw_get_meta_strips_all_secrets(self) -> None:
+        plat = cred_store.PlatformInfo("linux", False, True, True, False, "/usr/bin/rbw", None, ["file"], "rbw", "file")
+        backend = vault.RbwBackend({"profile": "default", "server_url": "https://vault.example.com"}, plat)
+        sample_raw = {
+            "id": "uuid-1",
+            "folder": "Infra",
+            "name": "prod-db",
+            "data": {
+                "username": "admin",
+                "password": "SUPER_SECRET_PASSWORD",
+                "totp": "otpauth://totp/secret",
+                "uris": [{"uri": "https://db.internal", "match_type": None}],
+            },
+            "fields": [{"name": "api_key", "value": "HIDDEN_API_KEY", "type": "hidden"}],
+            "notes": "PRIVATE RECOVERY CODES",
+            "history": [{"password": "OLD_PASSWORD"}],
+        }
+        with mock.patch.object(backend, "_get_raw_item", return_value=sample_raw):
+            meta = backend.get_meta("prod-db")
+            serialized = json.dumps(meta)
+            self.assertNotIn("SUPER_SECRET_PASSWORD", serialized)
+            self.assertNotIn("HIDDEN_API_KEY", serialized)
+            self.assertNotIn("PRIVATE RECOVERY CODES", serialized)
+            self.assertNotIn("OLD_PASSWORD", serialized)
+            self.assertNotIn("otpauth://", serialized)
+            self.assertEqual(meta["username"], "admin")
+            self.assertTrue(meta["has_password"])
+            self.assertTrue(meta["has_totp"])
+            self.assertTrue(meta["has_notes"])
+            self.assertEqual(meta["custom_field_names"], ["api_key"])
+
+    def test_inject_redaction_and_stdin(self) -> None:
+        secret = "TOP_SECRET_TOKEN_987654"
+        out_buf = io.StringIO()
+        with mock.patch.object(sys, "stdout", out_buf):
+            rc = vault.run_injected_command(
+                cmd_argv=[sys.executable, "-c", "import os; print('got=' + os.environ['VAULT_SECRET'])"],
+                shell_cmd=None,
+                injected_env={"VAULT_SECRET": secret},
+                secrets_to_redact=[secret],
+                redact=True,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out_buf.getvalue().strip(), "got=[REDACTED]")
+        self.assertNotIn(secret, out_buf.getvalue())
+
+        # Verify --stdin mode delivers exact secret to child process stdin
+        out_buf2 = io.StringIO()
+        with mock.patch.object(sys, "stdout", out_buf2):
+            rc2 = vault.run_injected_command(
+                cmd_argv=[sys.executable, "-c", "import sys; s = sys.stdin.read(); print(len(s))"],
+                shell_cmd=None,
+                injected_env={},
+                secrets_to_redact=[secret],
+                pipe_stdin=secret,
+                redact=True,
+            )
+        self.assertEqual(rc2, 0)
+        self.assertEqual(out_buf2.getvalue().strip(), str(len(secret)))
+
+    def test_rbw_pinentry_shim_uses_lf_line_endings(self) -> None:
+        raw = (SCRIPTS_DIR / "rbw-pinentry").read_bytes()
+        self.assertNotIn(b"\r\n", raw, "scripts/rbw-pinentry must use LF line endings for Linux/macOS")
+
+
+if __name__ == "__main__":
+    unittest.main()

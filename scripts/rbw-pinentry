@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$SCRIPT_DIR/rbw_pinentry.py" "$@"
+elif command -v python >/dev/null 2>&1; then
+  exec python "$SCRIPT_DIR/rbw_pinentry.py" "$@"
+else
+  printf 'ERR 83886179 python3 not found\n'
+  exit 1
+fi
