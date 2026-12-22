@@ -98,43 +98,50 @@ flowchart LR
 
 ## 📦 安装方式
 
-### 方式一：通过 Agent Skills CLI 一键安装（推荐）
+### ⚡ 最省事：复制一句话发给你的 AI 自动装完
 
-```bash
-npx skills add LastNever/vaultwarden-skill
+把下面这一句话直接发给 **Claude Code、Kettu、Cursor、Codex、OpenClaw 或 Antigravity**，AI 会全自动装好 Skill、自动安装适配当前系统的底层 CLI（`rbw` 或免 Node.js 的独立单文件版 `bw`，不需要管理员/`sudo` 权限），并跑通自检：
+
+```text
+帮我安装 https://github.com/LastNever/vaultwarden-skill 这个 Skill，自动运行 `vault.py install-cli` 装好当前系统合适的 CLI 后端并用 `vault.py doctor` 验证通过，最后把需要我在自己终端里运行的 `setup` 命令发给我。
 ```
 
-### 方式二：Kettu Marketplace / Magpie / 手动克隆
+> **安全说明**：AI 负责全自动安装和环境检查；只有最后一步 `setup`（输入 Vaultwarden 主密码 / API Key）由你**在自己的终端**执行，确保主密码绝不进对话。
+
+### 手动命令行安装
 
 ```bash
-git clone https://github.com/LastNever/vaultwarden-skill.git
+# 1. 通过 Agent Skills CLI 安装 Skill（或手动 git clone）
+npx skills add LastNever/vaultwarden-skill -g -y
+
+# 2. 一键自动安装底层 CLI（自动适配系统，无需手动查包管理器）
+#    - Linux / macOS：优先用包管理器装 `rbw`，无 sudo 时自动下载免 Node.js 独立版 `bw` 到托管 bin 目录
+#    - Windows：直接从官方 Releases 下载独立 `bw.exe` 到 %APPDATA%\vaultwarden-skill\bin（免管理员、免 Node.js）
+python3 scripts/vault.py install-cli
 ```
 
-### 安装底层 CLI（按系统任选其一）
+<details>
+<summary>手动安装底层 CLI 命令（可选，仅在你想自行管理包时使用）</summary>
 
 - **Linux（推荐 `rbw`）**：
   ```bash
-  # Debian / Ubuntu（testing/forky 或从 git.tozt.net/rbw 下载 deb）
-  sudo apt install rbw
-  # Arch Linux
-  sudo pacman -S rbw
-  # Fedora / EPEL
-  sudo dnf install rbw
-  # Alpine
-  apk add rbw
-  # 通用方式（Rust Cargo）
-  cargo install --locked rbw
+  sudo apt install rbw        # Debian / Ubuntu（testing/forky）
+  sudo pacman -S rbw          # Arch Linux
+  sudo dnf install rbw        # Fedora / EPEL
+  apk add rbw                 # Alpine
+  cargo install --locked rbw  # 通用方式（Rust Cargo）
   ```
 - **macOS（推荐 `rbw`）**：
   ```bash
   brew install rbw
   ```
-- **Windows 原生（使用官方 `bw` CLI）**：
+- **Windows 原生（官方 `bw` CLI）**：
   ```powershell
   npm install -g @bitwarden/cli
-  # 或：winget install Bitwarden.CLI
-  # 或：scoop install bitwarden-cli
+  # 或：winget install Bitwarden.CLI / scoop install bitwarden-cli
   ```
+
+</details>
 
 ---
 

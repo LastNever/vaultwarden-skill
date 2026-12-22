@@ -8,7 +8,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("setup", "doctor", "status", "unlock", "search", "get-meta", "inject", "lock", "sync", "reset")]
+    [ValidateSet("setup", "doctor", "install-cli", "status", "unlock", "search", "get-meta", "inject", "lock", "sync", "reset")]
     [string]$Action = "status",
 
     [Parameter(Position = 1)]

@@ -103,6 +103,24 @@ def get_config_path() -> Path:
     return get_config_dir() / "config.json"
 
 
+def get_bin_dir() -> Path:
+    return get_config_dir() / "bin"
+
+
+def find_cli(name: str) -> Optional[str]:
+    """Find a CLI binary in system PATH or vaultwarden-skill's managed bin/ directory."""
+    found = shutil.which(name)
+    if found:
+        return found
+    bin_dir = get_bin_dir()
+    candidates = [f"{name}.exe", f"{name}.cmd", name] if sys.platform == "win32" else [name]
+    for cand in candidates:
+        p = bin_dir / cand
+        if p.is_file():
+            return str(p)
+    return None
+
+
 def _ensure_private_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
@@ -178,8 +196,8 @@ def detect_platform() -> PlatformInfo:
         os_name = "other"
 
     wsl = _is_wsl()
-    rbw_path = None if os_name == "windows" else shutil.which("rbw")
-    bw_path = shutil.which("bw")
+    rbw_path = None if os_name == "windows" else find_cli("rbw")
+    bw_path = find_cli("bw")
 
     stores: List[str] = []
     has_secret_service = False

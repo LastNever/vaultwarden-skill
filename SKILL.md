@@ -38,9 +38,14 @@ Safely search, inspect metadata, and inject credentials from **Bitwarden** or se
 
 Locate `<SKILL_DIR>` as the directory containing this `SKILL.md` (and `<PY>` as `python3` on Linux/macOS or `python` on Windows).
 
-### 1. Diagnose Environment & Status
+### 1. Auto-Install Backend CLI & Diagnose Environment
+
+If `doctor` reports that neither `rbw` nor `bw` is installed, run `install-cli` automatically (zero-sudo: installs `rbw` via package manager on Linux/macOS or downloads the official standalone `bw-oss` binary into the skill's managed `bin/` directory on Windows / non-root Linux):
 
 ```bash
+# Auto-install the right CLI backend for this OS (rbw on Linux/macOS, standalone bw on Windows/fallback)
+python3 "<SKILL_DIR>/scripts/vault.py" install-cli
+
 # Full platform / CLI / credential store diagnostic
 python3 "<SKILL_DIR>/scripts/vault.py" doctor
 

@@ -217,5 +217,58 @@ class TestBackendsAndRedaction(unittest.TestCase):
         self.assertNotIn(b"\r\n", raw, "scripts/rbw-pinentry must use LF line endings for Linux/macOS")
 
 
+class TestInstallCli(unittest.TestCase):
+    def test_bw_asset_selection(self) -> None:
+        releases = [
+            {"tag_name": "desktop-v2026.11.0", "assets": []},
+            {
+                "tag_name": "cli-v2026.11.2",
+                "assets": [
+                    {"name": "bw-oss-windows-2026.11.2.zip", "browser_download_url": "https://ex/win.zip"},
+                    {"name": "bw-oss-linux-2026.11.2.zip", "browser_download_url": "https://ex/lin.zip"},
+                    {"name": "bw-oss-linux-arm64-2026.11.2.zip", "browser_download_url": "https://ex/lin-arm.zip"},
+                    {"name": "bw-oss-macos-arm64-2026.11.2.zip", "browser_download_url": "https://ex/mac-arm.zip"},
+                ],
+            },
+        ]
+        self.assertEqual(vault._pick_bw_release_asset(releases, "windows", "AMD64")[1], "bw-oss-windows-2026.11.2.zip")
+        self.assertEqual(vault._pick_bw_release_asset(releases, "linux", "x86_64")[1], "bw-oss-linux-2026.11.2.zip")
+        self.assertEqual(vault._pick_bw_release_asset(releases, "linux", "aarch64")[1], "bw-oss-linux-arm64-2026.11.2.zip")
+        self.assertEqual(vault._pick_bw_release_asset(releases, "macos", "arm64")[1], "bw-oss-macos-arm64-2026.11.2.zip")
+
+    def test_managed_bin_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"VW_CONFIG_DIR": tmp}, clear=False):
+                bin_dir = cred_store.get_bin_dir()
+                bin_dir.mkdir(parents=True, exist_ok=True)
+                fake_bin = bin_dir / ("bw.exe" if sys.platform == "win32" else "bw")
+                fake_bin.write_text("stub", encoding="utf-8")
+                with mock.patch.object(cred_store.shutil, "which", return_value=None):
+                    self.assertEqual(cred_store.find_cli("bw"), str(fake_bin))
+
+    def test_install_cli_dry_run_plans(self) -> None:
+        win_empty = cred_store.PlatformInfo("windows", False, False, False, False, None, None, ["wincred"], "bw", "wincred")
+        out = io.StringIO()
+        with mock.patch.object(vault, "detect_platform", return_value=win_empty), mock.patch.object(sys, "stdout", out):
+            rc = vault.main(["install-cli", "--dry-run"])
+        self.assertEqual(rc, 0)
+        res = json.loads(out.getvalue())
+        self.assertEqual(res["backend"], "bw")
+        self.assertEqual(res["method"], "github-release-standalone")
+
+        linux_empty = cred_store.PlatformInfo("linux", False, True, False, False, None, None, ["file"], "rbw", "file")
+        out2 = io.StringIO()
+        with (
+            mock.patch.object(vault, "detect_platform", return_value=linux_empty),
+            mock.patch.object(vault, "_plan_rbw_install_cmd", return_value=None),
+            mock.patch.object(sys, "stdout", out2),
+        ):
+            rc2 = vault.main(["install-cli", "--dry-run"])
+        self.assertEqual(rc2, 0)
+        res2 = json.loads(out2.getvalue())
+        self.assertEqual(res2["backend"], "bw")
+        self.assertIn("zero-sudo fallback", res2["note"])
+
+
 if __name__ == "__main__":
     unittest.main()

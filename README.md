@@ -98,43 +98,50 @@ Even if an MCP server's prompt warns the model *"please don't repeat this passwo
 
 ## 📦 Installation
 
-### Option 1: Agent Skills CLI (Recommended)
+### ⚡ Fastest Way: Copy One Sentence to Your AI Agent
 
-```bash
-npx skills add LastNever/vaultwarden-skill
+Paste this single sentence into **Claude Code, Kettu, Cursor, Codex, OpenClaw, or Antigravity** — your agent will install the skill, automatically install the right CLI backend (`rbw` or standalone `bw`, no Node.js or `sudo` needed), and verify everything with `doctor`:
+
+```text
+Install the Vaultwarden skill from https://github.com/LastNever/vaultwarden-skill, run `vault.py install-cli` to set up the right backend CLI for my OS, verify with `vault.py doctor`, and then give me the exact `setup` command to run in my own terminal.
 ```
 
-### Option 2: Kettu / Magpie / Manual Clone
+> **Security note**: Your AI handles the entire installation and verification. Only the final `setup` command (where you enter your Vaultwarden master password / API key) runs in **your own terminal** so secrets never touch chat.
+
+### Alternative: Manual CLI Install
 
 ```bash
-git clone https://github.com/LastNever/vaultwarden-skill.git
+# 1. Install the skill via Agent Skills CLI (or clone manually)
+npx skills add LastNever/vaultwarden-skill -g -y
+
+# 2. Auto-install the CLI backend (no manual brew/npm/sudo hunting needed!)
+#    - Linux / macOS: installs `rbw` via package manager, or falls back to standalone `bw`
+#    - Windows: downloads standalone `bw.exe` into %APPDATA%\vaultwarden-skill\bin (no Node.js / admin needed)
+python3 scripts/vault.py install-cli
 ```
 
-### Prerequisites (Install ONE CLI Backend)
+<details>
+<summary>Manual backend installation commands (optional, if you prefer managing CLIs yourself)</summary>
 
-- **Linux (recommended: `rbw`)**:
+- **Linux (`rbw`)**:
   ```bash
-  # Debian / Ubuntu (testing/forky) or download .deb from git.tozt.net/rbw
-  sudo apt install rbw
-  # Arch Linux
-  sudo pacman -S rbw
-  # Fedora / EPEL
-  sudo dnf install rbw
-  # Alpine
-  apk add rbw
-  # Any Linux / macOS via Cargo
-  cargo install --locked rbw
+  sudo apt install rbw        # Debian / Ubuntu (testing/forky)
+  sudo pacman -S rbw          # Arch Linux
+  sudo dnf install rbw        # Fedora / EPEL
+  apk add rbw                 # Alpine
+  cargo install --locked rbw  # Any Linux / macOS via Cargo
   ```
-- **macOS (recommended: `rbw`)**:
+- **macOS (`rbw`)**:
   ```bash
   brew install rbw
   ```
-- **Windows Native (required: official `bw` CLI)**:
+- **Windows Native (`bw`)**:
   ```powershell
   npm install -g @bitwarden/cli
-  # or: winget install Bitwarden.CLI
-  # or: scoop install bitwarden-cli
+  # or: winget install Bitwarden.CLI / scoop install bitwarden-cli
   ```
+
+</details>
 
 ---
 

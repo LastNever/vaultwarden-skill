@@ -21,12 +21,16 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import io
 import json
 import os
+import platform
 import shutil
 import stat
 import subprocess
 import sys
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,6 +43,8 @@ from cred_store import (
     PlatformInfo,
     VaultSecrets,
     detect_platform,
+    find_cli,
+    get_bin_dir,
     get_config_path,
     get_profile_config,
     get_store,
@@ -741,6 +747,194 @@ def run_injected_command(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Auto-Install CLI Helpers (zero-sudo standalone bw-oss + native rbw pkg mgr)
+# ---------------------------------------------------------------------------
+
+BW_RELEASES_API = "https://api.github.com/repos/bitwarden/clients/releases?per_page=20"
+
+
+def _select_bw_asset_prefix(os_name: str, machine: str) -> str:
+    arch = (machine or "").lower()
+    is_arm64 = arch in ("arm64", "aarch64")
+    if os_name == "windows":
+        return "bw-oss-windows-"
+    if os_name == "macos":
+        return "bw-oss-macos-arm64-" if is_arm64 else "bw-oss-macos-"
+    if os_name == "linux":
+        return "bw-oss-linux-arm64-" if is_arm64 else "bw-oss-linux-"
+    raise RuntimeError(f"Unsupported OS for standalone bw binary: {os_name}")
+
+
+def _pick_bw_release_asset(releases: List[Dict[str, Any]], os_name: str, machine: str) -> Tuple[str, str, str]:
+    prefix = _select_bw_asset_prefix(os_name, machine)
+    for rel in releases:
+        tag = str(rel.get("tag_name") or "")
+        if not tag.startswith("cli-v"):
+            continue
+        for asset in rel.get("assets") or []:
+            name = str(asset.get("name") or "")
+            url = str(asset.get("browser_download_url") or "")
+            if name.startswith(prefix) and name.endswith(".zip") and url:
+                return tag, name, url
+    raise RuntimeError(f"Could not find a matching Bitwarden CLI release asset ({prefix}*.zip).")
+
+
+def _install_standalone_bw(plat: PlatformInfo, dry_run: bool = False) -> Dict[str, Any]:
+    machine = platform.machine()
+    prefix = _select_bw_asset_prefix(plat.os_name, machine)
+    target_name = "bw.exe" if plat.os_name == "windows" else "bw"
+    dest = get_bin_dir() / target_name
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "backend": "bw",
+            "method": "github-release-standalone",
+            "asset_prefix": prefix,
+            "destination": str(dest),
+        }
+
+    req = urllib.request.Request(
+        BW_RELEASES_API,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "vaultwarden-skill"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        releases = json.loads(resp.read().decode("utf-8"))
+
+    tag, asset_name, url = _pick_bw_release_asset(releases, plat.os_name, machine)
+
+    dl_req = urllib.request.Request(url, headers={"User-Agent": "vaultwarden-skill"})
+    with urllib.request.urlopen(dl_req, timeout=120) as resp:
+        zip_bytes = resp.read()
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    extracted = False
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        for member in zf.infolist():
+            if member.is_dir():
+                continue
+            if Path(member.filename).name.lower() == target_name.lower():
+                data = zf.read(member)
+                tmp_dest = dest.with_suffix(dest.suffix + ".tmp")
+                tmp_dest.write_bytes(data)
+                if os.name != "nt":
+                    os.chmod(tmp_dest, 0o755)
+                tmp_dest.replace(dest)
+                extracted = True
+                break
+
+    if not extracted:
+        raise RuntimeError(f"Expected binary '{target_name}' not found inside {asset_name}.")
+
+    ver = subprocess.run([str(dest), "--version"], capture_output=True, text=True, timeout=20)
+    if ver.returncode != 0:
+        raise RuntimeError(f"Downloaded bw failed verification: {(ver.stderr or ver.stdout).strip()}")
+
+    return {
+        "ok": True,
+        "backend": "bw",
+        "method": "github-release-standalone",
+        "release": tag,
+        "asset": asset_name,
+        "path": str(dest),
+        "version": ver.stdout.strip(),
+    }
+
+
+def _can_run_passwordless_sudo() -> bool:
+    if os.name == "nt":
+        return False
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return True
+    if not shutil.which("sudo"):
+        return False
+    try:
+        proc = subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=3)
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _plan_rbw_install_cmd(plat: PlatformInfo) -> Optional[Tuple[str, List[str]]]:
+    if plat.os_name == "windows":
+        return None
+    if shutil.which("brew"):
+        return ("brew", ["brew", "install", "rbw"])
+    if plat.os_name == "linux":
+        if shutil.which("nix-env"):
+            return ("nix-env", ["nix-env", "-iA", "nixpkgs.rbw"])
+        if _can_run_passwordless_sudo():
+            prefix = [] if (hasattr(os, "geteuid") and os.geteuid() == 0) else ["sudo", "-n"]
+            if shutil.which("pacman"):
+                return ("pacman", [*prefix, "pacman", "-S", "--noconfirm", "rbw"])
+            if shutil.which("dnf"):
+                return ("dnf", [*prefix, "dnf", "install", "-y", "rbw"])
+            if shutil.which("apk"):
+                return ("apk", [*prefix, "apk", "add", "--no-cache", "rbw"])
+            if shutil.which("apt-get"):
+                return ("apt-get", [*prefix, "sh", "-c", "apt-get update && apt-get install -y rbw"])
+    if shutil.which("cargo"):
+        return ("cargo", ["cargo", "install", "--locked", "rbw"])
+    return None
+
+
+def cmd_install_cli(args: argparse.Namespace) -> int:
+    plat = detect_platform()
+    choice = (args.backend or "auto").lower()
+
+    if choice == "rbw" and plat.os_name == "windows":
+        raise RuntimeError(
+            "`rbw` is not supported on native Windows (see doy/rbw#100). Use `--backend bw` or run inside WSL."
+        )
+
+    if not args.force:
+        if choice in ("auto", "rbw") and plat.os_name != "windows" and plat.has_rbw:
+            _json_out({"ok": True, "already_installed": True, "backend": "rbw", "path": plat.rbw_path})
+            return 0
+        if choice == "bw" and plat.has_bw:
+            _json_out({"ok": True, "already_installed": True, "backend": "bw", "path": plat.bw_path})
+            return 0
+        if choice == "auto" and plat.os_name == "windows" and plat.has_bw:
+            _json_out({"ok": True, "already_installed": True, "backend": "bw", "path": plat.bw_path})
+            return 0
+
+    # Windows or explicit bw -> standalone official bw-oss binary (zero admin / zero Node.js)
+    if choice == "bw" or plat.os_name == "windows":
+        res = _install_standalone_bw(plat, dry_run=args.dry_run)
+        _json_out(res)
+        return 0
+
+    # Linux / macOS with auto or rbw -> try package manager for rbw first
+    plan = _plan_rbw_install_cmd(plat)
+    if plan:
+        method, cmd = plan
+        if args.dry_run:
+            _json_out({"ok": True, "dry_run": True, "backend": "rbw", "method": method, "command": cmd})
+            return 0
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode == 0:
+            rbw_exe = find_cli("rbw")
+            _json_out({"ok": True, "backend": "rbw", "method": method, "path": rbw_exe})
+            return 0
+        if args.no_fallback or choice == "rbw":
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(f"Failed to install `rbw` via {method}: {err}")
+
+    if args.no_fallback or choice == "rbw":
+        raise RuntimeError(
+            "No passwordless package manager or cargo found to install `rbw`. "
+            f"Install manually:\n  {_install_hints(plat.os_name)['rbw']}"
+        )
+
+    # Zero-sudo fallback on Linux/macOS: standalone official bw-oss binary in managed bin/
+    res = _install_standalone_bw(plat, dry_run=args.dry_run)
+    res["note"] = "Installed standalone `bw` as zero-sudo fallback because `rbw` could not be auto-installed."
+    _json_out(res)
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     plat = detect_platform()
     prof = get_profile_config(args.profile)
@@ -1054,6 +1248,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_doc = sub.add_parser("doctor", help="Diagnose OS, CLIs, credential store, and vault readiness")
     sp_doc.set_defaults(func=cmd_doctor)
+
+    sp_inst = sub.add_parser("install-cli", help="Auto-install rbw (Linux/macOS) or standalone bw (Windows/fallback)")
+    sp_inst.add_argument("--force", action="store_true", help="Re-install even if CLI is already available")
+    sp_inst.add_argument("--dry-run", action="store_true", help="Show planned install method without modifying system")
+    sp_inst.add_argument("--no-fallback", action="store_true", help="Do not fall back to standalone bw if rbw install is unavailable")
+    sp_inst.set_defaults(func=cmd_install_cli)
 
     sp_setup = sub.add_parser("setup", help="Interactive or non-interactive setup & auto-login configuration")
     sp_setup.add_argument("--server-url", default=None, help="Bitwarden or self-hosted Vaultwarden URL")
