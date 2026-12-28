@@ -392,7 +392,7 @@ class RbwBackend(VaultBackend):
                     if val is not None:
                         return str(val)
             raise RuntimeError(f"Custom field '{target_name}' not found on entry '{query}'.")
-        raise ValueError(f"Unsupported field '{field}'. Use password|username|totp|notes|field:<name>.")
+        raise ValueError(f"Unsupported field '{field}'. Use password|username|totp|notes|ssh-private|ssh-public|ssh-fingerprint|field:<name>.")
 
 
 class BwBackend(VaultBackend):
@@ -628,6 +628,7 @@ class BwBackend(VaultBackend):
             "has_password": bool(login.get("password")),
             "has_totp": bool(login.get("totp")),
             "has_notes": bool(item.get("notes")),
+            "has_ssh_key": bool((item.get("sshKey") or {}).get("privateKey")),
             "custom_field_names": custom_fields,
         }
 
@@ -645,6 +646,14 @@ class BwBackend(VaultBackend):
             return val
 
         login = item.get("login") or {}
+        if field_low in ("ssh-private", "ssh-public", "ssh-fingerprint"):
+            ssh_key = item.get("sshKey") or {}
+            key_map = {"ssh-private": "privateKey", "ssh-public": "publicKey",
+                       "ssh-fingerprint": "keyFingerprint"}
+            val = ssh_key.get(key_map[field_low])
+            if not val:
+                raise RuntimeError(f"Entry '{query}' has no SSH key {field_low}.")
+            return str(val)
         if field_low == "password":
             val = login.get("password")
             if not val:
@@ -668,7 +677,7 @@ class BwBackend(VaultBackend):
                     if val is not None:
                         return str(val)
             raise RuntimeError(f"Custom field '{target_name}' not found on entry '{query}'.")
-        raise ValueError(f"Unsupported field '{field}'. Use password|username|totp|notes|field:<name>.")
+        raise ValueError(f"Unsupported field '{field}'. Use password|username|totp|notes|ssh-private|ssh-public|ssh-fingerprint|field:<name>.")
 
 
 def _make_backend(prof: Dict[str, Any], plat: PlatformInfo, override: Optional[str] = None) -> VaultBackend:

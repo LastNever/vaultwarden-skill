@@ -1,5 +1,6 @@
 ---
 name: vaultwarden
+version: 0.2.0
 description: Cross-platform, zero-exposure Bitwarden & self-hosted Vaultwarden credential manager for AI agents (Windows, macOS, Linux desktop & headless servers). Auto-selects rbw on Linux/macOS/WSL and official bw CLI on Windows, auto-unlocks via OS native keyrings/pass/pinentry, and injects secrets in-place without ever exposing plaintext passwords to LLM context or chat logs.
 ---
 
@@ -123,3 +124,30 @@ python3 "<SKILL_DIR>/scripts/vault.py" --profile work --backend rbw status
 ### Windows Legacy Wrapper Compatibility
 
 `scripts/vault.ps1` is kept as a thin PowerShell shim forwarding to `scripts/vault.py` (`status`, `search`, `get-meta`, `sync`, `inject`, `setup`, `unlock`, `lock`).
+
+### 6. Encrypted Relay Setup (Agent on a Remote Machine, No User Terminal)
+
+When the agent runs on a headless/remote machine and the user has no terminal
+there, the master password cannot be typed interactively and must never pass
+through chat in plaintext. Use the end-to-end encrypted relay instead:
+
+```bash
+# 1. Agent: generate one-time keypair + offline input page, send page to user
+python3 "<SKILL_DIR>/scripts/relay_setup.py" begin \
+  --server-url "https://vault.example.com" --email "you@example.com" \
+  --page-out ~/vaultwarden-relay.html
+
+# 2. User: open the page locally, enter master password (+ optional API key),
+#    copy the VWRELAY2.* ciphertext blob back through any channel (chat is fine)
+
+# 3. Agent: decrypt locally, run setup, wipe the one-time private key
+python3 "<SKILL_DIR>/scripts/relay_setup.py" complete --blob-file blob.txt
+```
+
+The page makes no network requests (CSP `default-src 'none'`), encrypts with
+hybrid ChaCha20 + HMAC-SHA256 + RSA-OAEP in pure JavaScript (no WebCrypto
+dependency, so local files on Android work), and the blob is bound to a
+one-time session that expires in 15 minutes.
+
+SSH key items (type 5) are supported via `--field ssh-private`,
+`ssh-public`, and `ssh-fingerprint` on `inject`.
