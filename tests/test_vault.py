@@ -212,6 +212,84 @@ class TestBackendsAndRedaction(unittest.TestCase):
         self.assertEqual(rc2, 0)
         self.assertEqual(out_buf2.getvalue().strip(), str(len(secret)))
 
+    def test_inject_arg_parsing_orders(self) -> None:
+        parser = vault.build_parser()
+
+        # Flags after positional query (documented usage)
+        args = parser.parse_args(
+            [
+                "inject",
+                "my-item",
+                "--field",
+                "field:api_token",
+                "--env-var",
+                "CF_TOKEN",
+                "--cmd",
+                "echo --ok",
+            ]
+        )
+        self.assertEqual(args.query, "my-item")
+        self.assertEqual(args.field, "field:api_token")
+        self.assertEqual(args.env_var, "CF_TOKEN")
+        self.assertEqual(args.cmd, "echo --ok")
+        self.assertEqual(args.target, [])
+
+        # Flags before positional query
+        args2 = parser.parse_args(
+            [
+                "inject",
+                "--field",
+                "notes",
+                "--env-var",
+                "MY_NOTE",
+                "--cmd",
+                "echo hi",
+                "my-item",
+            ]
+        )
+        self.assertEqual(args2.query, "my-item")
+        self.assertEqual(args2.field, "notes")
+        self.assertEqual(args2.env_var, "MY_NOTE")
+        self.assertEqual(args2.cmd, "echo hi")
+        self.assertEqual(args2.target, [])
+
+        # Flags before and after positional query with `--` forwarding target flags verbatim
+        args3 = parser.parse_args(
+            [
+                "inject",
+                "--folder",
+                "Infra",
+                "docker-hub",
+                "--field",
+                "password",
+                "--stdin",
+                "--",
+                "docker",
+                "login",
+                "-u",
+                "myuser",
+                "--password-stdin",
+            ]
+        )
+        self.assertEqual(args3.folder, "Infra")
+        self.assertEqual(args3.query, "docker-hub")
+        self.assertEqual(args3.field, "password")
+        self.assertTrue(args3.stdin)
+        self.assertEqual(args3.target, ["docker", "login", "-u", "myuser", "--password-stdin"])
+
+        # Nested `--` inside forwarded command is preserved after the first separator
+        args4 = parser.parse_args(
+            ["inject", "my-item", "--field", "notes", "--", "env", "--", "sh", "-c", "echo hi"]
+        )
+        self.assertEqual(args4.query, "my-item")
+        self.assertEqual(args4.field, "notes")
+        self.assertEqual(args4.target, ["env", "--", "sh", "-c", "echo hi"])
+
+        # Target flags like --help after `--` are not consumed by vault.py
+        args5 = parser.parse_args(["inject", "my-item", "--", "-n", "--help"])
+        self.assertEqual(args5.query, "my-item")
+        self.assertEqual(args5.target, ["-n", "--help"])
+
     def test_rbw_pinentry_shim_uses_lf_line_endings(self) -> None:
         raw = (SCRIPTS_DIR / "rbw-pinentry").read_bytes()
         self.assertNotIn(b"\r\n", raw, "scripts/rbw-pinentry must use LF line endings for Linux/macOS")

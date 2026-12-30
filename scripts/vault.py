@@ -1323,7 +1323,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_inj.add_argument("--shell", default=None, help="Override shell executable for --cmd")
     sp_inj.add_argument("--redact", dest="redact", action="store_true", default=None, help="Force output redaction")
     sp_inj.add_argument("--no-redact", dest="redact", action="store_false", help="Disable output redaction (for interactive TTYs)")
-    sp_inj.add_argument("target", nargs=argparse.REMAINDER, help="Target command after `--`")
+    sp_inj.add_argument("target", nargs="*", help="Target command after `--`")
     sp_inj.set_defaults(func=cmd_inject)
 
     sp_reset = sub.add_parser("reset", help="Delete stored credentials and profile config")
