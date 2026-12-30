@@ -1,6 +1,6 @@
 ---
 name: vaultwarden
-version: 0.2.0
+version: 1.1.1
 description: Cross-platform, zero-exposure Bitwarden & self-hosted Vaultwarden credential manager for AI agents (Windows, macOS, Linux desktop & headless servers). Auto-selects rbw on Linux/macOS/WSL and official bw CLI on Windows, auto-unlocks via OS native keyrings/pass/pinentry, and injects secrets in-place without ever exposing plaintext passwords to LLM context or chat logs.
 ---
 
@@ -151,3 +151,8 @@ one-time session that expires in 15 minutes.
 
 SSH key items (type 5) are supported via `--field ssh-private`,
 `ssh-public`, and `ssh-fingerprint` on `inject`.
+
+Attachments on `bw` backend are listed (sanitized metadata only: `id`,
+`fileName`, `size`, `sizeName`) by `get-meta` and injected in-place via
+`--field "attachment:<name_or_id>"` (use `--backend bw` on Linux/macOS, since
+`rbw` does not natively support attachments).

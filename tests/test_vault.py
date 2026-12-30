@@ -290,6 +290,89 @@ class TestBackendsAndRedaction(unittest.TestCase):
         self.assertEqual(args5.query, "my-item")
         self.assertEqual(args5.target, ["-n", "--help"])
 
+    def test_bw_attachments_meta_and_inject(self) -> None:
+        plat = cred_store.PlatformInfo("windows", False, False, False, True, None, "C:/bw.cmd", ["wincred"], "bw", "wincred")
+        backend = vault.BwBackend({"profile": "default", "server_url": "https://vault.example.com"}, plat)
+        sample_item = {
+            "id": "item-123",
+            "name": "oci-osaka",
+            "folderId": None,
+            "login": {},
+            "fields": [],
+            "attachments": [
+                {
+                    "id": "att-pem",
+                    "fileName": "api_key.pem",
+                    "size": "1715",
+                    "sizeName": "1.74 KB",
+                    "url": "https://vault.example.com/secret-signed-url",
+                },
+                {
+                    "id": "att-dup-1",
+                    "fileName": "dup.txt",
+                    "size": "10",
+                    "sizeName": "10 B",
+                },
+                {
+                    "id": "att-dup-2",
+                    "fileName": "dup.txt",
+                    "size": "12",
+                    "sizeName": "12 B",
+                },
+            ],
+        }
+        with (
+            mock.patch.object(backend, "_find_item", return_value=sample_item),
+            mock.patch.object(backend, "_folder_map", return_value={}),
+        ):
+            meta = backend.get_meta("oci-osaka")
+            serialized = json.dumps(meta)
+            self.assertNotIn("secret-signed-url", serialized)
+            self.assertEqual(len(meta["attachments"]), 3)
+            self.assertEqual(meta["attachments"][0]["id"], "att-pem")
+            self.assertEqual(meta["attachments"][0]["fileName"], "api_key.pem")
+            self.assertEqual(meta["attachments"][0]["size"], "1715")
+
+            with mock.patch.object(
+                backend,
+                "_run",
+                return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="-----BEGIN TEST-----\n", stderr=""),
+            ) as mock_run:
+                val = backend.get_secret_field("oci-osaka", field="attachment:api_key.pem")
+                self.assertEqual(val, "-----BEGIN TEST-----\n")
+                mock_run.assert_called_once_with(
+                    ["get", "attachment", "att-pem", "--itemid", "item-123", "--raw"]
+                )
+
+            with self.assertRaises(RuntimeError) as ctx:
+                backend.get_secret_field("oci-osaka", field="attachment:dup.txt")
+            self.assertIn("att-dup-1", str(ctx.exception))
+            self.assertIn("att-dup-2", str(ctx.exception))
+
+            with mock.patch.object(
+                backend,
+                "_run",
+                return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="dup-content", stderr=""),
+            ) as mock_run2:
+                self.assertEqual(backend.get_secret_field("oci-osaka", field="attachment:att-dup-2"), "dup-content")
+                mock_run2.assert_called_once_with(
+                    ["get", "attachment", "att-dup-2", "--itemid", "item-123", "--raw"]
+                )
+
+            with self.assertRaises(ValueError):
+                backend.get_secret_field("oci-osaka", field="attachment:")
+
+            with self.assertRaises(RuntimeError):
+                backend.get_secret_field("oci-osaka", field="attachment:missing.pem")
+
+        # rbw backend fails clearly for attachments
+        rbw_plat = cred_store.PlatformInfo("linux", False, True, True, False, "/usr/bin/rbw", None, ["file"], "rbw", "file")
+        rbw_backend = vault.RbwBackend({"profile": "default", "server_url": "https://vault.example.com"}, rbw_plat)
+        with mock.patch.object(rbw_backend, "unlock"):
+            with self.assertRaises(RuntimeError) as ctx2:
+                rbw_backend.get_secret_field("oci-osaka", field="attachment:api_key.pem")
+            self.assertIn("--backend bw", str(ctx2.exception))
+
     def test_rbw_pinentry_shim_uses_lf_line_endings(self) -> None:
         raw = (SCRIPTS_DIR / "rbw-pinentry").read_bytes()
         self.assertNotIn(b"\r\n", raw, "scripts/rbw-pinentry must use LF line endings for Linux/macOS")

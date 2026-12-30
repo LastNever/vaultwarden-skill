@@ -134,6 +134,26 @@ def _resolve_backend(prof: Dict[str, Any], plat: PlatformInfo, override: Optiona
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_attachments(raw_attachments: Any) -> List[Dict[str, Any]]:
+    result: List[Dict[str, Any]] = []
+    for att in raw_attachments or []:
+        if not isinstance(att, dict):
+            continue
+        aid = att.get("id")
+        fname = att.get("fileName")
+        if not (aid or fname):
+            continue
+        result.append(
+            {
+                "id": aid,
+                "fileName": fname,
+                "size": att.get("size"),
+                "sizeName": att.get("sizeName"),
+            }
+        )
+    return result
+
+
 class VaultBackend:
     name: str = "base"
 
@@ -347,6 +367,7 @@ class RbwBackend(VaultBackend):
             "has_totp": bool(data.get("totp")),
             "has_notes": bool(item.get("notes")),
             "custom_field_names": custom_fields,
+            "attachments": [],
         }
 
     def get_secret_field(
@@ -354,6 +375,8 @@ class RbwBackend(VaultBackend):
     ) -> str:
         self.unlock()
         field_low = field.lower()
+        if field_low.startswith("attachment:"):
+            raise RuntimeError("The 'rbw' backend does not support attachments. Re-run with `--backend bw`.")
         if field_low == "totp":
             args = ["code", "--ignorecase"]
             if folder:
@@ -392,7 +415,9 @@ class RbwBackend(VaultBackend):
                     if val is not None:
                         return str(val)
             raise RuntimeError(f"Custom field '{target_name}' not found on entry '{query}'.")
-        raise ValueError(f"Unsupported field '{field}'. Use password|username|totp|notes|ssh-private|ssh-public|ssh-fingerprint|field:<name>.")
+        raise ValueError(
+            f"Unsupported field '{field}'. Use password|username|totp|notes|ssh-private|ssh-public|ssh-fingerprint|field:<name>|attachment:<name_or_id>."
+        )
 
 
 class BwBackend(VaultBackend):
@@ -425,6 +450,7 @@ class BwBackend(VaultBackend):
             [self._exe(), *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             env=env,
         )
         if check and proc.returncode != 0:
@@ -570,6 +596,7 @@ class BwBackend(VaultBackend):
                     "username": login.get("username"),
                     "uris": uris,
                     "has_notes": bool(item.get("notes")),
+                    "has_attachments": bool(item.get("attachments")),
                     "revisionDate": item.get("revisionDate"),
                 }
             )
@@ -630,6 +657,7 @@ class BwBackend(VaultBackend):
             "has_notes": bool(item.get("notes")),
             "has_ssh_key": bool((item.get("sshKey") or {}).get("privateKey")),
             "custom_field_names": custom_fields,
+            "attachments": _sanitize_attachments(item.get("attachments")),
         }
 
     def get_secret_field(
@@ -669,6 +697,31 @@ class BwBackend(VaultBackend):
             if not val:
                 raise RuntimeError(f"Entry '{query}' has no notes.")
             return str(val)
+        if field_low.startswith("attachment:"):
+            target = field[11:]
+            if not target:
+                raise ValueError("Attachment name or id must not be empty. Use attachment:<name_or_id>.")
+            attachments = [a for a in (item.get("attachments") or []) if isinstance(a, dict)]
+            by_id = [a for a in attachments if a.get("id") == target]
+            if len(by_id) == 1:
+                matched = by_id[0]
+            else:
+                by_name = [a for a in attachments if a.get("fileName") == target]
+                if len(by_name) == 1:
+                    matched = by_name[0]
+                elif len(by_name) > 1:
+                    ids = ", ".join(str(a.get("id")) for a in by_name)
+                    raise RuntimeError(
+                        f"Multiple attachments named '{target}' on entry '{query}': {ids}. "
+                        "Specify attachment:<id>."
+                    )
+                else:
+                    raise RuntimeError(f"Attachment '{target}' not found on entry '{query}'.")
+            att_id = matched.get("id")
+            if not att_id:
+                raise RuntimeError(f"Attachment '{target}' on entry '{query}' is missing an id.")
+            proc = self._run(["get", "attachment", str(att_id), "--itemid", str(item_id), "--raw"])
+            return proc.stdout
         if field_low.startswith("field:"):
             target_name = field[6:]
             for f in item.get("fields") or []:
@@ -677,7 +730,9 @@ class BwBackend(VaultBackend):
                     if val is not None:
                         return str(val)
             raise RuntimeError(f"Custom field '{target_name}' not found on entry '{query}'.")
-        raise ValueError(f"Unsupported field '{field}'. Use password|username|totp|notes|ssh-private|ssh-public|ssh-fingerprint|field:<name>.")
+        raise ValueError(
+            f"Unsupported field '{field}'. Use password|username|totp|notes|ssh-private|ssh-public|ssh-fingerprint|field:<name>|attachment:<name_or_id>."
+        )
 
 
 def _make_backend(prof: Dict[str, Any], plat: PlatformInfo, override: Optional[str] = None) -> VaultBackend:
@@ -1310,7 +1365,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_inj.add_argument(
         "--field",
         default="password",
-        help="Field to inject: password | username | totp | notes | field:<custom_name>",
+        help="Field to inject: password | username | totp | notes | ssh-private | ssh-public | ssh-fingerprint | field:<custom_name> | attachment:<name_or_id>",
     )
     sp_inj.add_argument("--folder", default=None, help="Disambiguate by folder")
     sp_inj.add_argument("--user", default=None, help="Disambiguate by username")
